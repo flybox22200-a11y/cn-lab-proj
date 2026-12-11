@@ -1,0 +1,7 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+scapy==2.6.1
+psutil==7.0.0
+dnspython==2.7.0
+pytest==8.3.5
+httpx==0.28.1
