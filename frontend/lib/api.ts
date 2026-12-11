@@ -1,5 +1,6 @@
-export const API = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000/api/v1";
-export const WS = process.env.NEXT_PUBLIC_WS_URL || "ws://127.0.0.1:8000/api/v1/ws/live";
+export const HOSTED = process.env.NEXT_PUBLIC_HOSTED_DEMO === "1";
+export const API = HOSTED ? "/api/v1" : process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000/api/v1";
+export const WS = HOSTED && typeof window !== "undefined" ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/api/v1/ws/live` : process.env.NEXT_PUBLIC_WS_URL || "ws://127.0.0.1:8000/api/v1/ws/live";
 let token: string | null = null;
 export async function getToken(force = false): Promise<string> {
   if (!token || force) {

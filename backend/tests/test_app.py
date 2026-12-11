@@ -148,3 +148,26 @@ def test_retained_packets_and_settings(client):
     client.post("/api/v1/capture/stop")
     assert len(client.app.state.store.packets(sid))>=12
 
+
+def test_hosted_dashboard_and_restrictions(monkeypatch, tmp_path):
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html>TrafficLens dashboard</html>")
+    monkeypatch.setenv("TRAFFICLENS_HOSTED_DEMO", "1")
+    monkeypatch.setenv("TRAFFICLENS_STATIC_DIR", str(static))
+    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "cn-lab-proj-production.up.railway.app")
+    with TestClient(create_app(), base_url="https://cn-lab-proj-production.up.railway.app") as c:
+        assert "TrafficLens dashboard" in c.get("/").text
+        assert c.get("/api/v1/health").json()["capabilities"]["live_capture"] is False
+        c.headers["X-Session-Token"] = c.get("/api/v1/auth/session").json()["token"]
+        c.headers["Origin"] = "https://cn-lab-proj-production.up.railway.app"
+        assert c.post("/api/v1/capture/start",json={"mode":"live"}).status_code == 403
+        assert c.post("/api/v1/diagnostics/ping",json={"target":"127.0.0.1"}).status_code == 403
+        assert c.patch("/api/v1/settings",json={}).status_code == 403
+        assert c.post("/api/v1/capture/start",json={"mode":"replay"}).status_code == 202
+        assert c.post("/api/v1/capture/stop").status_code == 200
+        assert c.get("/",headers={"Host":"untrusted.example"}).status_code == 403
+        with c.websocket_connect("/api/v1/ws/live",headers={"Origin":"https://cn-lab-proj-production.up.railway.app"}) as ws:
+            ws.send_json({"token":c.headers["X-Session-Token"]})
+            assert ws.receive_json()["type"] == "snapshot"
+

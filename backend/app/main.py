@@ -10,6 +10,8 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from pathlib import Path
+from starlette.staticfiles import StaticFiles
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -77,10 +79,17 @@ class DNSRequest(BaseModel):
 
 
 def create_app(database_path=None):
-    store = Store(database_path or os.environ.get("TRAFFICLENS_DB", "data/trafficlens.db"))
+    hosted = os.environ.get("TRAFFICLENS_HOSTED_DEMO") == "1"
+    store = Store(":memory:" if hosted else database_path or os.environ.get("TRAFFICLENS_DB", "data/trafficlens.db"))
     engine = Engine(store)
     token = secrets.token_urlsafe(32)
     origins = {"http://127.0.0.1:3000", "http://localhost:3000"}
+    hosts = {"127.0.0.1", "localhost", "testserver"}
+    if hosted:
+        public_host = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "cn-lab-proj-production.up.railway.app").strip().lower()
+        hosts.add(public_host)
+        hosts.add("healthcheck.railway.app")
+        origins.add("https://" + public_host)
     diagnostic_gate = threading.Lock()
     last_diagnostic = [0.0]
     clients = set()
@@ -112,8 +121,8 @@ def create_app(database_path=None):
     async def local_access(request: Request, call_next):
         origin = request.headers.get("origin")
         host = request.headers.get("host", "").split(":")[0]
-        if host not in {"127.0.0.1", "localhost", "testserver"} or (origin and origin not in origins):
-            return JSONResponse({"code": "forbidden_origin", "message": "Only the local TrafficLens frontend is allowed."}, status_code=403)
+        if host.lower() not in hosts or (origin and origin not in origins):
+            return JSONResponse({"code": "forbidden_origin", "message": "This host or frontend origin is not allowed."}, status_code=403)
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             if not secrets.compare_digest(request.headers.get("x-session-token", ""), token):
                 return JSONResponse({"code": "invalid_token", "message": "Refresh the app to establish a local session."}, status_code=403)
@@ -136,7 +145,7 @@ def create_app(database_path=None):
 
     @app.get("/api/v1/health")
     def health():
-        return {"status": "ok", "capabilities": {"live_capture": bool(conf.use_pcap) if platform.system() == "Windows" else True, "sample_replay": True, "pcap_upload": False}, "version": "0.1.0"}
+        return {"status": "ok", "capabilities": {"live_capture": not hosted and (bool(conf.use_pcap) if platform.system() == "Windows" else True), "hosted_demo": hosted, "sample_replay": True, "pcap_upload": False}, "version": "0.1.0"}
 
     @app.get("/api/v1/auth/session")
     def session_token():
@@ -144,6 +153,8 @@ def create_app(database_path=None):
 
     @app.get("/api/v1/interfaces")
     def list_interfaces():
+        if hosted:
+            return {"items": [], "error": None}
         try:
             return {"items": interfaces(), "error": None}
         except Exception:
@@ -155,6 +166,14 @@ def create_app(database_path=None):
 
     @app.post("/api/v1/capture/start", status_code=202)
     def start(body: StartRequest):
+        if hosted and body.mode != "replay":
+            raise HTTPException(403, "Live capture is available only in the local app. Choose Sample replay.")
+        if hosted:
+            body.max_duration_seconds = min(body.max_duration_seconds, 60)
+            body.store_packet_metadata = False
+            for old in store.sessions()[19:]:
+                if old["state"] not in ("starting", "running", "stopping"):
+                    store.delete(old["id"])
         cleanup()
         try:
             return engine.start(**body.model_dump())
@@ -237,6 +256,8 @@ def create_app(database_path=None):
         return alert
 
     def run_diagnostic(kind, target, count=4):
+        if hosted:
+            raise HTTPException(403, "Network diagnostics are available in the local app; this public deployment demonstrates sample traffic.")
         settings = store.settings()
         allowed = settings["approved_targets"] if kind == "ping" else settings["approved_dns_names"]
         if target not in allowed:
@@ -317,6 +338,8 @@ def create_app(database_path=None):
 
     @app.patch("/api/v1/settings")
     def save_settings(body: SettingsRequest):
+        if hosted:
+            raise HTTPException(403, "Settings are read-only in the shared public demo.")
         with engine.lifecycle:
             if engine.status()["state"] in ("starting", "running", "stopping"):
                 raise HTTPException(409, "Stop the capture before changing settings.")
@@ -350,6 +373,9 @@ def create_app(database_path=None):
             except RuntimeError:
                 pass
 
+    static_dir = os.environ.get("TRAFFICLENS_STATIC_DIR")
+    if static_dir:
+        app.mount("/", StaticFiles(directory=Path(static_dir), html=True), name="dashboard")
     return app
 
 
